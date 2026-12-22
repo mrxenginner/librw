@@ -40,6 +40,19 @@ void registerPlatformPlugins(void);
 
 extern Device renderdevice;
 
+// Deferred texture uploads (off by default).
+// On some drivers every glTexImage call has a large fixed cost, so unlocking the many
+// small compressed levels of a texture dictionary can stall a frame for hundreds of ms.
+// With deferTextureUploads set, Raster::unlock only queues the data of compressed levels.
+// The application then uploads the queue in small slices, e.g. while it waits for vsync.
+// A texture whose levels are still queued is drawn as the white texture; locking it for
+// reading, or destroying it, completes or cancels its queued uploads first.
+extern bool32 deferTextureUploads;
+// uploads queued levels until budgetNs nanoseconds have passed; 0 uploads all of them
+void flushTextureUploads(uint64 budgetNs);
+// number of levels still queued
+uint32 numPendingTextureUploads(void);
+
 // arguments to glVertexAttribPointer basically
 struct AttribDesc
 {
@@ -279,6 +292,7 @@ struct Gl3Raster
 	uint32 fbo;		// used for camera texture only!
 	Raster *fboMate;	// color or zbuffer raster mate of this one
 	RasterLevels *backingStore;	// if we can't read back GPU memory but have to
+	int32 pendingLevels;	// compressed levels still waiting in the deferred upload queue
 };
 
 struct Gl3Caps

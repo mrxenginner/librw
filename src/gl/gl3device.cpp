@@ -26,6 +26,8 @@ GlGlobals glGlobals;
 Gl3Caps gl3Caps;
 // terrible hack for GLES
 bool32 needToReadBackTextures;
+// see rwgl3.h
+bool32 deferTextureUploads;
 
 int32   alphaFunc;
 float32 alphaRef;
@@ -522,7 +524,7 @@ setFilterMode(uint32 stage, int32 filter, int32 maxAniso = 1)
 		Raster *raster = rwStateCache.texstage[stage].raster;
 		if(raster){
 			Gl3Raster *natras = PLUGINOFFSET(Gl3Raster, rwStateCache.texstage[stage].raster, nativeRasterOffset);
-			if(natras->filterMode != filter){
+			if(!natras->pendingLevels && natras->filterMode != filter){
 				setActiveTexture(stage);
 				if(natras->autogenMipmap || natras->numLevels > 1){
 					glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, filterConvMap_MIP[filter]);
@@ -533,7 +535,7 @@ setFilterMode(uint32 stage, int32 filter, int32 maxAniso = 1)
 				}
 				natras->filterMode = filter;
 			}
-			if(natras->maxAnisotropy != maxAniso){
+			if(!natras->pendingLevels && natras->maxAnisotropy != maxAniso){
 				setActiveTexture(stage);
 				glTexParameterf(GL_TEXTURE_2D, GL_TEXTURE_MAX_ANISOTROPY_EXT, (float)maxAniso);
 				natras->maxAnisotropy = maxAniso;
@@ -586,13 +588,13 @@ setRasterStageOnly(uint32 stage, Raster *raster)
 		if(raster){
 			assert(raster->platform == PLATFORM_GL3);
 			Gl3Raster *natras = PLUGINOFFSET(Gl3Raster, raster, nativeRasterOffset);
-			bindTexture(natras->texid);
+			bindTexture(natras->pendingLevels ? whitetex : natras->texid);
 
 			rwStateCache.texstage[stage].filter = (rw::Texture::FilterMode)natras->filterMode;
 			rwStateCache.texstage[stage].addressingU = (rw::Texture::Addressing)natras->addressU;
 			rwStateCache.texstage[stage].addressingV = (rw::Texture::Addressing)natras->addressV;
 
-			alpha = natras->hasAlpha;
+			alpha = natras->pendingLevels ? 0 : natras->hasAlpha;
 		}else{
 			bindTexture(whitetex);
 			alpha = 0;
@@ -620,11 +622,11 @@ setRasterStage(uint32 stage, Raster *raster)
 		if(raster){
 			assert(raster->platform == PLATFORM_GL3);
 			Gl3Raster *natras = PLUGINOFFSET(Gl3Raster, raster, nativeRasterOffset);
-			bindTexture(natras->texid);
+			bindTexture(natras->pendingLevels ? whitetex : natras->texid);
 			uint32 filter = rwStateCache.texstage[stage].filter;
 			uint32 addrU = rwStateCache.texstage[stage].addressingU;
 			uint32 addrV = rwStateCache.texstage[stage].addressingV;
-			if(natras->filterMode != filter){
+			if(!natras->pendingLevels && natras->filterMode != filter){
 				if(natras->autogenMipmap || natras->numLevels > 1){
 					glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, filterConvMap_MIP[filter]);
 					glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, filterConvMap_NoMIP[filter]);
@@ -634,15 +636,15 @@ setRasterStage(uint32 stage, Raster *raster)
 				}
 				natras->filterMode = filter;
 			}
-			if(natras->addressU != addrU){
+			if(!natras->pendingLevels && natras->addressU != addrU){
 				glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, addressConvMap[addrU]);
 				natras->addressU = addrU;
 			}
-			if(natras->addressV != addrV){
+			if(!natras->pendingLevels && natras->addressV != addrV){
 				glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, addressConvMap[addrV]);
 				natras->addressV = addrV;
 			}
-			alpha = natras->hasAlpha;
+			alpha = natras->pendingLevels ? 0 : natras->hasAlpha;
 		}else{
 			bindTexture(whitetex);
 			alpha = 0;
@@ -2410,6 +2412,7 @@ namespace rw {
 namespace gl3 { 
 Gl3Caps gl3Caps;
 bool32 needToReadBackTextures;
+bool32 deferTextureUploads;
 }
 }
 #endif

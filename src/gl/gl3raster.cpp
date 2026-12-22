@@ -2,6 +2,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <assert.h>
+#include <chrono>
 
 #include "../rwbase.h"
 #include "../rwerror.h"
@@ -18,6 +19,15 @@
 
 namespace rw {
 namespace gl3 {
+
+#ifdef RW_OPENGL
+static inline bool
+canDeferUploads(void)
+{
+	// raster types that need a CPU copy of the levels (GLES read-back hack) are uploaded directly
+	return deferTextureUploads && !(gl3Caps.gles && needToReadBackTextures);
+}
+#endif
 
 int32 nativeRasterOffset;
 
@@ -319,9 +329,11 @@ allocateDXT(Raster *raster, int32 dxt, int32 numLevels, bool32 hasAlpha)
 
 	glGenTextures(1, &natras->texid);
 	uint32 prev = bindTexture(natras->texid);
-	glTexImage2D(GL_TEXTURE_2D, 0, natras->internalFormat,
-	             raster->width, raster->height,
-	             0, natras->format, natras->type, nil);
+	// with deferred uploads the first queued level creates the storage
+	if(!canDeferUploads())
+		glTexImage2D(GL_TEXTURE_2D, 0, natras->internalFormat,
+		             raster->width, raster->height,
+		             0, natras->format, natras->type, nil);
 	// TODO: allocate other levels...probably
 	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, natras->numLevels-1);
 	natras->filterMode = 0;
@@ -434,6 +446,123 @@ ret:
 	return ret;
 }
 
+#ifdef RW_OPENGL
+// ---- deferred texture uploads (see deferTextureUploads in rwgl3.h) ----
+
+struct PendingUpload
+{
+	Raster *raster;
+	uint32 texid;	// 0 once done or cancelled
+	int32 level, width, height, size;
+	uint32 format;
+	bool genMipmap;
+	void *data;	// owned by the queue
+};
+static PendingUpload *pendingQueue;
+static uint32 pendingHead, pendingTail, pendingCapacity;
+static uint32 numQueuedUploads;	// entries between head and tail that are still live
+
+void evictRaster(Raster *raster);
+
+static uint64
+nowNs(void)
+{
+	return (uint64)std::chrono::duration_cast<std::chrono::nanoseconds>(
+		std::chrono::steady_clock::now().time_since_epoch()).count();
+}
+
+static void
+queueUpload(Raster *raster, int32 level)
+{
+	Gl3Raster *natras = GETGL3RASTEREXT(raster);
+	if(pendingTail == pendingCapacity){
+		if(pendingHead > 0 && pendingHead >= pendingCapacity/2){
+			memmove(pendingQueue, pendingQueue+pendingHead, (pendingTail-pendingHead)*sizeof(PendingUpload));
+			pendingTail -= pendingHead;
+			pendingHead = 0;
+		}else{
+			pendingCapacity = pendingCapacity ? pendingCapacity*2 : 1024;
+			pendingQueue = rwResizeT(PendingUpload, pendingQueue, pendingCapacity, MEMDUR_GLOBAL | ID_DRIVER);
+		}
+	}
+	PendingUpload &u = pendingQueue[pendingTail++];
+	u.raster = raster;
+	u.texid = natras->texid;
+	u.level = level;
+	u.width = raster->width;
+	u.height = raster->height;
+	u.size = getLevelSize(raster, level);
+	u.format = natras->internalFormat;
+	u.genMipmap = level == 0 && natras->autogenMipmap;
+	u.data = raster->pixels;	// the queue takes over the buffer
+	natras->pendingLevels++;
+	numQueuedUploads++;
+}
+
+static void
+finishUpload(PendingUpload &u)
+{
+	Gl3Raster *natras = GETGL3RASTEREXT(u.raster);
+	uint32 prev = bindTexture(u.texid);
+	glCompressedTexImage2D(GL_TEXTURE_2D, u.level, u.format, u.width, u.height, 0, u.size, u.data);
+	if(u.genMipmap)
+		glGenerateMipmap(GL_TEXTURE_2D);
+	bindTexture(prev);
+	rwFree(u.data);
+	u.data = nil;
+	u.texid = 0;
+	numQueuedUploads--;
+	if(--natras->pendingLevels == 0)
+		evictRaster(u.raster);	// stop using the white texture for this raster
+}
+
+void
+flushTextureUploads(uint64 budgetNs)
+{
+	uint64 start = budgetNs ? nowNs() : 0;
+	while(pendingHead < pendingTail){
+		if(budgetNs && nowNs() - start >= budgetNs)
+			break;
+		PendingUpload &u = pendingQueue[pendingHead++];
+		if(u.texid)
+			finishUpload(u);
+	}
+	if(pendingHead == pendingTail)
+		pendingHead = pendingTail = 0;
+}
+
+uint32
+numPendingTextureUploads(void)
+{
+	return numQueuedUploads;
+}
+
+// upload all queued levels of one raster now, in the order they were queued
+static void
+flushRasterUploads(Raster *raster)
+{
+	for(uint32 i = pendingHead; i < pendingTail; i++)
+		if(pendingQueue[i].raster == raster && pendingQueue[i].texid)
+			finishUpload(pendingQueue[i]);
+}
+
+// drop the queued levels of a raster that is being destroyed
+static void
+cancelRasterUploads(Raster *raster)
+{
+	for(uint32 i = pendingHead; i < pendingTail; i++){
+		PendingUpload &u = pendingQueue[i];
+		if(u.raster == raster && u.texid){
+			rwFree(u.data);
+			u.data = nil;
+			u.texid = 0;
+			numQueuedUploads--;
+		}
+	}
+	GETGL3RASTEREXT(raster)->pendingLevels = 0;
+}
+#endif
+
 uint8*
 rasterLock(Raster *raster, int32 level, int32 lockMode)
 {
@@ -443,6 +572,10 @@ rasterLock(Raster *raster, int32 level, int32 lockMode)
 	uint32 allocSz;
 	int i;
 
+	// Reading back needs the real contents. Locking only for writing (what the texture
+	// loader does for every level) must not flush the queue it is filling.
+	if(natras->pendingLevels && ((lockMode & Raster::LOCKREAD) || !(lockMode & Raster::LOCKNOFETCH)))
+		flushRasterUploads(raster);
 	assert(raster->privateFlags == 0);
 
 	switch(raster->type){
@@ -538,6 +671,12 @@ rasterUnlock(Raster *raster, int32 level)
 	case Raster::TEXTURE:
 	case Raster::CAMERATEXTURE:
 		if(raster->privateFlags & Raster::LOCKWRITE){
+			if(natras->isCompressed && canDeferUploads()){
+				// upload later, see flushTextureUploads
+				queueUpload(raster, level);
+				raster->pixels = nil;
+				break;
+			}
 			uint32 prev = bindTexture(natras->texid);
 			if(natras->isCompressed){
 				glCompressedTexImage2D(GL_TEXTURE_2D, level, natras->internalFormat,
@@ -566,7 +705,8 @@ rasterUnlock(Raster *raster, int32 level)
 		break;
 	}
 
-	rwFree(raster->pixels);
+	if(raster->pixels)
+		rwFree(raster->pixels);
 	raster->pixels = nil;
 #endif
 	raster->width = raster->originalWidth;
@@ -812,6 +952,7 @@ createNativeRaster(void *object, int32 offset, int32)
 {
 	Gl3Raster *ras = PLUGINOFFSET(Gl3Raster, object, offset);
 	ras->texid = 0;
+	ras->pendingLevels = 0;
 	ras->fbo = 0;
 	ras->fboMate = nil;
 	ras->backingStore = nil;
@@ -827,6 +968,8 @@ destroyNativeRaster(void *object, int32 offset, int32)
 	Gl3Raster *natras = PLUGINOFFSET(Gl3Raster, object, offset);
 #ifdef RW_OPENGL
 	evictRaster(raster);
+	if(natras->pendingLevels)
+		cancelRasterUploads(raster);
 	switch(raster->type){
 	case Raster::NORMAL:
 	case Raster::TEXTURE:
