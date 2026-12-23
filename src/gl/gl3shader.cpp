@@ -64,9 +64,11 @@ registerUniform(const char *name, UniformType type, int32 num)
 	u->serialNum = 0;
 	if(type == UNIFORM_NA){
 		u->num = 0;
+		u->used = 0;
 		u->data = nil;
 	}else{
 		u->num = num;
+		u->used = num;
 		u->data = &uniformData[dataPtr];
 		dataPtr += uniformTypesize[type]*num;
 		assert(dataPtr <= nelem(uniformData));
@@ -115,7 +117,23 @@ setUniform(int32 id, void *data)
 	assert(u->type != UNIFORM_NA);
 	if(memcmp(u->data, data, uniformTypesize[u->type]*u->num * sizeof(float)) != 0){
 		memcpy(u->data, data, uniformTypesize[u->type]*u->num * sizeof(float));
+		u->used = u->num;
 		//u->dirty = true;
+		u->serialNum++;
+	}
+}
+
+void
+setUniform(int32 id, void *data, int32 num)
+{
+	Uniform *u = &uniformRegistry.uniforms[id];
+	assert(u->type != UNIFORM_NA);
+	assert(num <= u->num);
+	size_t size = uniformTypesize[u->type]*num * sizeof(float);
+	// shaders that have this serial number got the first u->used elements
+	if(num > u->used || memcmp(u->data, data, size) != 0){
+		memcpy(u->data, data, size);
+		u->used = num;
 		u->serialNum++;
 	}
 }
@@ -140,13 +158,13 @@ flushUniforms(void)
 			case UNIFORM_NA:
 				break;
 			case UNIFORM_VEC4:
-				glUniform4fv(loc, u->num, (GLfloat*)u->data);
+				glUniform4fv(loc, u->used, (GLfloat*)u->data);
 				break;
 			case UNIFORM_IVEC4:
-				glUniform4iv(loc, u->num, (GLint*)u->data);
+				glUniform4iv(loc, u->used, (GLint*)u->data);
 				break;
 			case UNIFORM_MAT4:
-				glUniformMatrix4fv(loc, u->num, GL_FALSE, (GLfloat*)u->data);
+				glUniformMatrix4fv(loc, u->used, GL_FALSE, (GLfloat*)u->data);
 				break;
 			}
 		currentShader->serialNums[i] = u->serialNum;

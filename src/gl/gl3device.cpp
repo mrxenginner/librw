@@ -1052,13 +1052,14 @@ setLights(WorldLights *lightData)
 	}
 
 	uniformObject.lightParams[n].type = 0.0f;
-
-	setUniform(u_ambLight, &uniformObject.ambLight);
-	setUniform(u_lightParams, uniformObject.lightParams);
-	setUniform(u_lightPosition, uniformObject.lightPosition);
-	setUniform(u_lightDirection, uniformObject.lightDirection);
-	setUniform(u_lightColor, uniformObject.lightColor);
 out:
+	// the shaders stop at the first light of type 0 and don't read what comes after it
+	// (neoGloss reads the first direction without looking at the type)
+	setUniform(u_ambLight, &uniformObject.ambLight);
+	setUniform(u_lightParams, uniformObject.lightParams, n < MAX_LIGHTS ? n+1 : n);
+	setUniform(u_lightPosition, uniformObject.lightPosition, n > 0 ? n : 1);
+	setUniform(u_lightDirection, uniformObject.lightDirection, n > 0 ? n : 1);
+	setUniform(u_lightColor, uniformObject.lightColor, n > 0 ? n : 1);
 	objectDirty = 1;
 	return bits;
 }

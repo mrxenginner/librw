@@ -24,6 +24,7 @@ struct Uniform
 	//bool dirty;
 	uint32 serialNum;
 	int32 num;
+	int32 used;	// elements that have to be uploaded
 	void *data;
 };
 
@@ -42,6 +43,7 @@ int32 registerBlock(const char *name);
 int32 findBlock(const char *name);
 
 void setUniform(int32 id, void *data);
+void setUniform(int32 id, void *data, int32 num);	// only the first num elements matter
 void flushUniforms(void);
 
 extern UniformRegistry uniformRegistry;
