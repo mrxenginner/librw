@@ -2033,6 +2033,7 @@ initOpenGL(void)
 	if(gl3Caps.glversion >= 30){
 		glGenVertexArrays(1, &vao);
 		glBindVertexArray(vao);
+		enabledAttribs = 0;
 	}
 
 #ifdef RW_GL_USE_UBOS

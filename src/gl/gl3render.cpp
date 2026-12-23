@@ -71,12 +71,27 @@ drawInst(InstanceDataHeader *header, InstanceData *inst)
 }
 
 
+uint32 enabledAttribs;	// currently enabled vertex arrays, only used without VAOs
+
 void
 setAttribPointers(AttribDesc *attribDescs, int32 numAttribs)
 {
 	AttribDesc *a;
+#ifndef RW_GL_USE_VAOS
+	// arrays stay enabled between draws, so only switch the ones that differ
+	uint32 wanted = 0;
+	for(a = attribDescs; a != &attribDescs[numAttribs]; a++)
+		wanted |= 1<<a->index;
+	uint32 changed = wanted ^ enabledAttribs;
+	for(int32 i = 0; changed; i++, changed >>= 1)
+		if(changed & 1)
+			(wanted & 1<<i ? glEnableVertexAttribArray : glDisableVertexAttribArray)(i);
+	enabledAttribs = wanted;
+#endif
 	for(a = attribDescs; a != &attribDescs[numAttribs]; a++){
+#ifdef RW_GL_USE_VAOS
 		glEnableVertexAttribArray(a->index);
+#endif
 		glVertexAttribPointer(a->index, a->size, a->type, a->normalized,
 		                      a->stride, (void*)(uint64)a->offset);
 	}
@@ -85,9 +100,11 @@ setAttribPointers(AttribDesc *attribDescs, int32 numAttribs)
 void
 disableAttribPointers(AttribDesc *attribDescs, int32 numAttribs)
 {
+#ifdef RW_GL_USE_VAOS
 	AttribDesc *a;
 	for(a = attribDescs; a != &attribDescs[numAttribs]; a++)
 		glDisableVertexAttribArray(a->index);
+#endif
 }
 
 void

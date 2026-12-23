@@ -169,6 +169,7 @@ struct Im2DVertex
 	float getV(void) { return this->v; }
 };
 
+extern uint32 enabledAttribs;
 void setAttribPointers(AttribDesc *attribDescs, int32 numAttribs);
 void disableAttribPointers(AttribDesc *attribDescs, int32 numAttribs);
 void setupVertexInput(InstanceDataHeader *header);
